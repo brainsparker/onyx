@@ -20,6 +20,8 @@ logger = setup_logger()
 
 
 _PUBLIC_KEY_FETCH_ATTEMPTS = 2
+_PUBLIC_KEY_FETCH_TIMEOUT_SECONDS = 10
+_MAX_PUBLIC_KEY_PAYLOAD_BYTES = 1_000_000
 
 
 class PublicKeyFormat(Enum):
@@ -35,13 +37,33 @@ def _fetch_public_key_payload() -> tuple[str | dict[str, Any], PublicKeyFormat] 
         return None
 
     try:
-        response = requests.get(JWT_PUBLIC_KEY_URL)
+        response = requests.get(
+            JWT_PUBLIC_KEY_URL,
+            timeout=_PUBLIC_KEY_FETCH_TIMEOUT_SECONDS,
+            allow_redirects=False,
+        )
+        if 300 <= response.status_code < 400:
+            logger.error(
+                "JWT public key URL returned redirect status %s; refusing to follow",
+                response.status_code,
+            )
+            return None
         response.raise_for_status()
     except requests.RequestException as exc:
         logger.error(f"Failed to fetch JWT public key: {str(exc)}")
         return None
-    content_type = response.headers.get("Content-Type", "").lower()
+
     raw_body = response.text
+    payload_size = len(raw_body.encode("utf-8"))
+    if payload_size > _MAX_PUBLIC_KEY_PAYLOAD_BYTES:
+        logger.error(
+            "JWT public key payload exceeded max size (%s > %s bytes)",
+            payload_size,
+            _MAX_PUBLIC_KEY_PAYLOAD_BYTES,
+        )
+        return None
+
+    content_type = response.headers.get("Content-Type", "").lower()
     body_lstripped = raw_body.lstrip()
 
     if "application/json" in content_type or body_lstripped.startswith("{"):
